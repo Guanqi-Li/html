@@ -22,6 +22,7 @@
     --text:#141416;
     --text-sub:#595962;
     --text-muted:#8d8d97;
+    --note-text:#646b7a;
     --ink:#18181b;
     --ink-text:#ffffff;
     --ink-hover:#27272a;
@@ -53,6 +54,7 @@
     --text:#f2f2f5;
     --text-sub:#a1a1ad;
     --text-muted:#6e6e7a;
+    --note-text:#969eb0;
     --ink:#f4f4f6;
     --ink-text:#111113;
     --ink-hover:#ffffff;
@@ -410,6 +412,7 @@
   }
   .item.done{opacity:.56;}
   .item.done .item-title{text-decoration:line-through;color:var(--text-muted);}
+  .item.done .item-note{color:var(--text-muted);}
 
   .check{
     width:19px;height:19px;border:1.6px solid var(--line-strong);border-radius:50%;
@@ -430,6 +433,31 @@
     font-size:17px;font-weight:400;word-break:break-word;
     letter-spacing:-.01em;color:var(--text);line-height:1.38;
   }
+  .item-note-wrap{
+    padding-left:31px;
+    margin-top:-2px;
+  }
+  .item-note{
+    font-size:13.5px;font-weight:400;line-height:1.5;
+    color:var(--note-text);
+    white-space:pre-wrap;word-break:break-word;
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+    overflow:hidden;
+  }
+  .item-note.expanded{
+    display:block;-webkit-line-clamp:unset;overflow:visible;
+  }
+  .item-note.expandable,
+  .item-note.expanded{
+    cursor:pointer;
+  }
+  .item-note-toggle{
+    margin-top:2px;padding:0;
+    font-size:11.5px;font-weight:500;color:var(--text-muted);
+    display:inline-flex;align-items:center;gap:2px;
+    transition:var(--transition);
+  }
+  .item-note-toggle:hover{color:var(--primary);}
 
   .item-bottom-row{
     padding-left:31px;
@@ -590,6 +618,15 @@
     background:var(--bg);color:var(--text);transition:var(--transition);
   }
   #title:focus{border-color:var(--ink);background:var(--surface);box-shadow:0 0 0 3px var(--primary-soft);}
+  .form-note-wrap{margin-top:14px;}
+  #note{
+    width:100%;border:1px solid var(--line-strong);border-radius:11px;
+    padding:10px 14px;font-size:14px;font-weight:400;line-height:1.55;outline:none;
+    background:var(--bg);color:var(--text);transition:var(--transition);
+    resize:vertical;min-height:66px;max-height:220px;display:block;
+  }
+  #note::placeholder{color:var(--text-muted);}
+  #note:focus{border-color:var(--ink);background:var(--surface);box-shadow:0 0 0 3px var(--primary-soft);}
   .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px;}
   .field label{display:block;font-size:12px;font-weight:500;color:var(--text-muted);margin-bottom:6px;}
   .field select,.field input{
@@ -813,13 +850,14 @@
     .item{padding:10px 12px;gap:6px;}
     .item-top-row{flex-wrap:wrap;gap:6px 8px;}
     .item-ops{margin-left:auto;}
+    .item-note-wrap{padding-left:29px;}
     .item-bottom-row{padding-left:29px;}
     .sub-inline{margin-left:0;flex:1 1 100%;max-width:none;min-width:0;}
     .sub-list{padding-left:29px;}
     .fab{display:flex;}
     .form-grid{grid-template-columns:1fr;}
     form.card{padding:18px;}
-    .field select,.field input,#title,.form-sub-add input,.form-sub-input{font-size:16px;}
+    .field select,.field input,#title,#note,.form-sub-add input,.form-sub-input{font-size:16px;}
   }
 
   @media (prefers-reduced-motion:reduce){
@@ -973,7 +1011,7 @@
               <span class="search-icon" aria-hidden="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               </span>
-              <input type="text" id="search" placeholder="搜索待办标题…">
+              <input type="text" id="search" placeholder="搜索标题或备注…">
               <button type="button" class="search-clear" id="searchClear" aria-label="清空搜索">×</button>
             </div>
           </div>
@@ -1023,6 +1061,10 @@
         <form class="card" id="todoForm">
           <label class="form-label" for="title">任务标题</label>
           <input type="text" id="title" placeholder="要做点什么？" maxlength="80" autocomplete="off" required>
+          <div class="form-note-wrap">
+            <label class="form-label" for="note">备注（选填）</label>
+            <textarea id="note" rows="2" placeholder="补充说明、细节或备忘…" maxlength="500"></textarea>
+          </div>
           <div class="form-grid">
             <div class="field">
               <label for="category">分类</label>
@@ -1160,6 +1202,7 @@
   var editingId = null;
   var draftSubtasks = [];
   var expandedSubs = {};
+  var expandedNotes = {};
   var filterStatus = "all", filterCategory = "all", keyword = "";
   var syncDirty = false;
   var syncing = false;
@@ -1178,6 +1221,7 @@
   var sideCatNav = document.getElementById("sideCatNav");
   var form = document.getElementById("todoForm");
   var titleInput = document.getElementById("title");
+  var noteInput = document.getElementById("note");
   var categorySel = document.getElementById("category");
   var prioritySel = document.getElementById("priority");
   var repeatSel = document.getElementById("repeat");
@@ -1582,7 +1626,9 @@
       if(filterCategory!=="all" && t.category!==filterCategory) return false;
       if(keyword){
         var kw = keyword.toLowerCase();
-        if(t.title.toLowerCase().indexOf(kw)===-1) return false;
+        var inTitle = t.title.toLowerCase().indexOf(kw) !== -1;
+        var inNote = (t.note || "").toLowerCase().indexOf(kw) !== -1;
+        if(!inTitle && !inNote) return false;
       }
       return true;
     });
@@ -1618,7 +1664,31 @@
     });
 
     document.getElementById("footCount").textContent = "共 " + todos.length + " 项 · 进行中 " + active.length + " 项";
+    refreshNoteOverflows();
   }
+
+  function refreshNoteOverflows(){
+    Array.prototype.forEach.call(listEl.querySelectorAll(".item-note-wrap"), function(wrap){
+      var noteEl = wrap.querySelector(".item-note");
+      var btn = wrap.querySelector(".item-note-toggle");
+      if(!noteEl || !btn) return;
+      if(noteEl.classList.contains("expanded")){
+        noteEl.classList.add("expandable");
+        btn.hidden = false;
+        btn.textContent = "收起 ▴";
+        btn.setAttribute("aria-expanded", "true");
+      }else{
+        var overflow = noteEl.scrollHeight > noteEl.clientHeight + 1;
+        noteEl.classList.toggle("expandable", overflow);
+        btn.hidden = !overflow;
+        if(overflow){
+          btn.textContent = "展开全部 ▾";
+          btn.setAttribute("aria-expanded", "false");
+        }
+      }
+    });
+  }
+  window.addEventListener("resize", refreshNoteOverflows);
 
   function buildGroups(view){
     var today = todayStr();
@@ -1692,6 +1762,49 @@
     ops.appendChild(editBtn); ops.appendChild(delBtn);
     topRow.appendChild(check); topRow.appendChild(t); topRow.appendChild(ops);
     li.appendChild(topRow);
+
+    // 备注：有备注时展示在标题正下方，默认最多 2 行，超长可点击展开/收起
+    var noteText = (item.note || "").trim();
+    if(noteText){
+      var noteWrap = document.createElement("div");
+      noteWrap.className = "item-note-wrap";
+
+      var isNoteOpen = !!expandedNotes[item.id];
+      var noteEl = document.createElement("div");
+      noteEl.className = "item-note" + (isNoteOpen ? " expanded expandable" : "");
+      noteEl.textContent = noteText;
+
+      var noteToggle = document.createElement("button");
+      noteToggle.type = "button";
+      noteToggle.className = "item-note-toggle";
+      noteToggle.hidden = !isNoteOpen;
+      noteToggle.textContent = isNoteOpen ? "收起 ▴" : "展开全部 ▾";
+      noteToggle.setAttribute("aria-expanded", String(isNoteOpen));
+
+      function toggleNoteExpand(){
+        if(!noteEl.classList.contains("expandable") && !noteEl.classList.contains("expanded")) return;
+        expandedNotes[item.id] = !expandedNotes[item.id];
+        var open = !!expandedNotes[item.id];
+        noteEl.classList.toggle("expanded", open);
+        noteToggle.textContent = open ? "收起 ▴" : "展开全部 ▾";
+        noteToggle.setAttribute("aria-expanded", String(open));
+        if(!open){
+          var overflow = noteEl.scrollHeight > noteEl.clientHeight + 1;
+          noteEl.classList.toggle("expandable", overflow);
+          noteToggle.hidden = !overflow;
+        }
+      }
+
+      noteEl.addEventListener("click", function(){
+        if(window.getSelection && String(window.getSelection()).length > 0) return;
+        toggleNoteExpand();
+      });
+      noteToggle.addEventListener("click", toggleNoteExpand);
+
+      noteWrap.appendChild(noteEl);
+      noteWrap.appendChild(noteToggle);
+      li.appendChild(noteWrap);
+    }
 
     // 底行：左侧低干扰元信息，右侧子任务进度+展开/收起按钮
     var bottomRow = document.createElement("div");
@@ -1979,9 +2092,18 @@
   dpMask.addEventListener("click", function(e){ if(e.target === dpMask) dpMask.hidden = true; });
 
   // ===== 表单：新增 / 编辑 =====
+  function autoResizeNote(){
+    if(!noteInput) return;
+    noteInput.style.height = "auto";
+    noteInput.style.height = Math.min(Math.max(noteInput.scrollHeight, 66), 220) + "px";
+  }
+  noteInput.addEventListener("input", autoResizeNote);
+
   function resetForm(){
     editingId = null;
     form.reset();
+    noteInput.value = "";
+    autoResizeNote();
     startDateInput.value = todayStr();
     draftSubtasks = [];
     formSubInput.value = "";
@@ -1992,6 +2114,8 @@
     if(!t){ resetForm(); return; }
     editingId = id;
     titleInput.value = t.title;
+    noteInput.value = t.note || "";
+    autoResizeNote();
     categorySel.value = t.category;
     prioritySel.value = t.priority;
     repeatSel.value = t.repeat || "none";
@@ -2008,12 +2132,14 @@
     e.preventDefault();
     var title = titleInput.value.trim();
     if(!title){ showToast("请填写任务标题", "error"); titleInput.focus(); return; }
+    var note = noteInput.value.trim();
     var cleanSubs = draftSubtasks.map(function(s){
       return { id: s.id || uid(), title: String(s.title || "").trim(), done: !!s.done };
     }).filter(function(s){ return s.title.length > 0; });
 
     var data = {
       title: title,
+      note: note,
       category: categorySel.value,
       priority: prioritySel.value,
       repeat: repeatSel.value,
@@ -2027,7 +2153,7 @@
       showToast("已更新待办", "success");
     }else{
       todos.push(Object.assign({
-        id: uid(), note: "", recurPaused: false, done: false, createdAt: Date.now()
+        id: uid(), recurPaused: false, done: false, createdAt: Date.now()
       }, data));
       showToast("已添加待办", "success");
     }
