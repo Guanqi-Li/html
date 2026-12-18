@@ -980,6 +980,7 @@
             <button type="button" class="data-btn" id="pullCloudBtn">从云端拉取</button>
             <button type="button" class="data-btn" id="exportJson">导出备份</button>
             <button type="button" class="data-btn" id="importBtn">导入备份</button>
+            <button type="button" class="data-btn full" id="openLocalBackup">打开本地备份</button>
           </div>
         </div>
         </div>
@@ -1023,6 +1024,7 @@
             <button type="button" class="data-btn" id="saveCloudBtnM">保存到云端</button>
             <button type="button" class="data-btn" id="pullCloudBtnM">从云端拉取</button>
             <button type="button" class="data-btn" id="exportJsonM">导出备份</button>
+            <button type="button" class="data-btn" id="openLocalBackupM">打开本地备份</button>
             <button type="button" class="data-btn" id="importBtnM">导入备份</button>
           </div>
           <input type="file" id="importFile" accept="application/json,.json">
@@ -1187,9 +1189,12 @@
   var REPEAT_LABEL = {none:"不重复", daily:"每天", workday:"工作日", weekly:"每周", monthly:"每月", yearly:"每年"};
 
   var DATA_KEY = "todo_items_v3";
+  var BACKUP_KEY = "todo_items_local_backup_v1";
   var CRED_KEY = "todo_pantry_cred_v1";
   var THEME_KEY = "todo_theme_pref_v1";
   var LAST_SYNC_KEY = "todo_last_cloud_sync_v1";
+  var LOCAL_UPDATED_KEY = "todo_local_updated_v1";
+  var DISMISSED_CLOUD_KEY = "todo_dismissed_cloud_v1";
   var SYNC_DEBOUNCE_MS = 8000;
   var SYNC_COOLDOWN_MS = 15000;
   var SYNC_429_BACKOFF_MS = 60000;
@@ -1210,6 +1215,8 @@
   var lastAttemptAt = 0;
   var mutationSeq = 0;
   var lastCloudSaveAt = loadLastSync();
+  var localUpdatedAt = loadStoredTs(LOCAL_UPDATED_KEY);
+  var dismissedCloudAt = loadStoredTs(DISMISSED_CLOUD_KEY);
   var syncState = "idle"; // idle | pulling | pulled | pending | syncing | error | ratelimit
 
   // DOM
@@ -1381,6 +1388,32 @@
       if(lastCloudSaveAt) localStorage.setItem(LAST_SYNC_KEY, String(lastCloudSaveAt));
     }catch(e){}
   }
+  function loadStoredTs(key){
+    try{
+      var v = Number(localStorage.getItem(key) || 0);
+      return isFinite(v) && v > 0 ? v : 0;
+    }catch(e){ return 0; }
+  }
+  function storeTs(key, ts){
+    try{
+      if(ts) localStorage.setItem(key, String(ts));
+      else localStorage.removeItem(key);
+    }catch(e){}
+  }
+  function setLocalUpdatedAt(ts){ localUpdatedAt = ts || 0; storeTs(LOCAL_UPDATED_KEY, localUpdatedAt); }
+  function setDismissedCloudAt(ts){ dismissedCloudAt = ts || 0; storeTs(DISMISSED_CLOUD_KEY, dismissedCloudAt); }
+  function fmtDateTime(ts){
+    if(!ts) return "时间未知";
+    var d = new Date(ts);
+    return d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+  // 拉取决策：same=内容一致；local-newer=本地不旧于云端；dismissed=同一云端版本已拒绝过（仅自动拉取）；ask=弹窗询问
+  function pullDecision(localTs, cloudTs, sameContent, dismissedTs, isSilent){
+    if(sameContent) return "same";
+    if(localTs && cloudTs && cloudTs <= localTs) return "local-newer";
+    if(isSilent && cloudTs && dismissedTs === cloudTs) return "dismissed";
+    return "ask";
+  }
   function fmtSyncTime(ts){
     if(!ts) return "";
     var d = new Date(ts);
@@ -1418,6 +1451,10 @@
       dText = "数据未同步（同步失败）";
       mText = "数据未同步";
       cls = "error";
+    }else if(syncState === "conflict"){
+      dText = "云端有更新数据，未同步";
+      mText = "云端有更新";
+      cls = "pending";
     }else if(syncState === "pulled"){
       dText = "已从云端同步";
       mText = "已从云端同步";
@@ -1458,6 +1495,11 @@
     try{ localStorage.setItem(DATA_KEY, JSON.stringify(todos)); }
     catch(e){ console.error("本地保存失败：", e); }
     if(!skipAutoSync){
+      // Independent local backup: only local edits update it, cloud pull
+      // overwriting the main cache never touches this copy.
+      try{ localStorage.setItem(BACKUP_KEY, JSON.stringify({ updatedAt: Date.now(), todos: todos })); }
+      catch(e){ console.error("本地备份保存失败：", e); }
+      setLocalUpdatedAt(Date.now());
       mutationSeq++;
       syncDirty = true;
       scheduleAutoSync(0);
@@ -2233,6 +2275,25 @@
   document.getElementById("exportJson").addEventListener("click", handleExport);
   document.getElementById("exportJsonM").addEventListener("click", handleExport);
 
+  async function openLocalBackup(){
+    var backup = null;
+    try{ backup = JSON.parse(localStorage.getItem(BACKUP_KEY) || "null"); }catch(e){}
+    var data = backup && Array.isArray(backup.todos) ? normalize(backup.todos) : [];
+    if(!data.length){ showToast("暂无本地备份，修改待办后会自动生成", "error"); return; }
+    var when = backup.updatedAt ? new Date(backup.updatedAt).toLocaleString() : "未知时间";
+    var ok = await openModal({
+      title: "打开本地备份",
+      desc: "本地备份共 " + data.length + " 条待办，备份时间：" + when + "。恢复将覆盖当前全部 " + todos.length + " 条待办，确定继续？",
+      confirmText: "恢复备份",
+      danger: true
+    });
+    if(!ok) return;
+    todos = data; save(); render();
+    showToast("已从本地备份恢复 " + todos.length + " 条待办", "success");
+  }
+  document.getElementById("openLocalBackup").addEventListener("click", openLocalBackup);
+  document.getElementById("openLocalBackupM").addEventListener("click", openLocalBackup);
+
   var importFile = document.getElementById("importFile");
   document.getElementById("importBtn").addEventListener("click", function(){ importFile.click(); });
   document.getElementById("importBtnM").addEventListener("click", function(){ importFile.click(); });
@@ -2286,14 +2347,20 @@
     var res = await fetch(basketUrl(), {cache:"no-store"});
     if(!res.ok) throw new Error("云端读取失败（HTTP " + res.status + "）");
     var payload = await res.json();
-    return normalize(extractTodos(payload));
+    var rawTs = payload && (payload.updatedAt || (payload.data && payload.data.updatedAt));
+    var cloudTs = rawTs ? Date.parse(rawTs) : 0;
+    return {
+      todos: normalize(extractTodos(payload)),
+      updatedAt: isFinite(cloudTs) && cloudTs > 0 ? cloudTs : 0
+    };
   }
 
-  async function loadFromCloud(isSilent){
+  async function loadFromCloud(isSilent, opts){
     if(!cloud || !cloud.pantryId){
       if(!isSilent) showToast("尚未绑定云端，请先点击「绑定云端」", "error");
       return;
     }
+    var alreadyConfirmed = !!(opts && opts.confirmed);
     var startSeq = mutationSeq;
     syncState = "pulling";
     updateSyncStatusUI();
@@ -2305,20 +2372,73 @@
     try{
       var remote = await fetchCloud();
       if(timer) clearTimeout(timer);
-      if(isSilent && mutationSeq !== startSeq){
-        // 拉取期间用户已产生新的本地修改，不覆盖用户改动
+      if(mutationSeq !== startSeq){
+        // 拉取期间用户已产生新的本地修改，不覆盖用户改动，改为把本地上传云端
+        syncDirty = true;
+        syncState = "pending";
+        updateSyncStatusUI();
+        scheduleAutoSync(0);
+        if(!isSilent){ hideMask(); showToast("本地刚有修改，已保留本地数据", "success"); }
         return;
       }
-      todos = remote;
+      var sameContent = JSON.stringify(remote.todos) === JSON.stringify(normalize(todos));
+      var decision = alreadyConfirmed ? "ask-confirmed"
+        : pullDecision(localUpdatedAt, remote.updatedAt, sameContent, dismissedCloudAt, isSilent);
+      if(decision === "same"){
+        if(remote.updatedAt > localUpdatedAt) setLocalUpdatedAt(remote.updatedAt);
+        syncDirty = false;
+        syncState = "idle";
+        updateSyncStatusUI();
+        if(!isSilent){ hideMask(); showToast("本地与云端数据一致", "success"); }
+        return;
+      }
+      if(decision === "local-newer"){
+        // 本地不旧于云端：不覆盖、不弹窗；本地有未上传改动时补传云端
+        syncDirty = true;
+        syncState = "pending";
+        updateSyncStatusUI();
+        scheduleAutoSync(0);
+        if(!isSilent){ hideMask(); showToast("本地数据比云端新，已保留本地并将上传云端", "success"); }
+        return;
+      }
+      if(decision === "dismissed"){
+        syncState = "conflict";
+        updateSyncStatusUI();
+        return;
+      }
+      // 云端更新（或任一侧时间未知，无法判断新旧）：弹窗确认后才覆盖本地
+      if(!isSilent) hideMask();
+      var ok = alreadyConfirmed || await openModal({
+        title: "云端有更新的数据",
+        desc: "云端数据更新于 " + fmtDateTime(remote.updatedAt) + "（共 " + remote.todos.length + " 条），"
+          + "本地数据更新于 " + fmtDateTime(localUpdatedAt) + "（共 " + todos.length + " 条）。"
+          + "同步将覆盖本地数据，是否继续？",
+        confirmText: "同步到本地",
+        cancelText: "保留本地"
+      });
+      if(!ok){
+        if(remote.updatedAt) setDismissedCloudAt(remote.updatedAt);
+        syncState = "conflict";
+        updateSyncStatusUI();
+        return;
+      }
+      if(mutationSeq !== startSeq){
+        syncDirty = true;
+        syncState = "pending";
+        updateSyncStatusUI();
+        scheduleAutoSync(0);
+        showToast("本地刚有修改，已保留本地数据", "success");
+        return;
+      }
+      todos = remote.todos;
       if(syncTimer){ clearTimeout(syncTimer); syncTimer = null; }
       syncDirty = false;
+      setDismissedCloudAt(0);
+      setLocalUpdatedAt(remote.updatedAt || Date.now());
       syncState = "pulled";
       save(true); render();
       updateSyncStatusUI();
-      if(!isSilent){
-        hideMask();
-        showToast("已从云端拉取 " + todos.length + " 条待办", "success");
-      }
+      showToast("已从云端同步 " + todos.length + " 条待办", "success");
     }catch(e){
       if(timer) clearTimeout(timer);
       console.error(e);
@@ -2354,7 +2474,8 @@
     saveCloudBtnM.disabled = true;
     updateSyncStatusUI();
 
-    var bodyData = { todos: todos, updatedAt: new Date().toISOString() };
+    if(!localUpdatedAt) setLocalUpdatedAt(Date.now());
+    var bodyData = { todos: todos, updatedAt: new Date(localUpdatedAt).toISOString() };
     try{
       var res = await fetch(basketUrl(), {
         method: "POST",
@@ -2439,7 +2560,7 @@
       cancelText: "暂不拉取"
     });
     if(pullNow){
-      await loadFromCloud();
+      await loadFromCloud(false, {confirmed: true});
     }
   }
 
